@@ -694,6 +694,11 @@ summary { cursor: pointer; font-weight: 600; min-height: 44px; font-size: 14.5px
       })
       .catch(function () { msg.textContent = 're-check failed'; });
   }
+  // Inline onclick/onchange handlers in renderLive() resolve in global
+  // scope — these helpers live in this IIFE, so publish them explicitly
+  // (without this, "Re-check spelling"/"Scan strip" threw ReferenceError).
+  window.fixSpelling = fixSpelling;
+  window.scanStrip = scanStrip;
   function scanStrip(i) {
     var inp = document.getElementById('strip' + i);
     var msg = document.getElementById('fixmsg' + i);
@@ -880,13 +885,17 @@ summary { cursor: pointer; font-weight: 600; min-height: 44px; font-size: 14.5px
     setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 800);
   }
   var ROWS = [['Medicine', 'Dose', 'Match'], ['Dolo 650', '650 mg twice a day', 'exact'], ['Augmentin 625', '625 mg twice a day', 'exact']];
+  function csvCell(v) {
+    var s = String(v == null ? '' : v);
+    return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  }
   function bindExports(rows) {
     document.getElementById('copyBtn').onclick = function () {
       var t = 'RxCare result\n' + rows.slice(1).map(function (r) { return r[0] + ' — ' + r[1] + ' (' + r[2] + ')'; }).join('\n') + '\nEducational only — not medical advice.';
-      if (navigator.clipboard) navigator.clipboard.writeText(t);
+      if (navigator.clipboard) navigator.clipboard.writeText(t).catch(function () {});
     };
     document.getElementById('csvBtn').onclick = function () {
-      download('medications.csv', rows.map(function (r) { return r.join(','); }).join('\n'), 'text/csv');
+      download('medications.csv', rows.map(function (r) { return r.map(csvCell).join(','); }).join('\n'), 'text/csv');
     };
     document.getElementById('txtBtn').onclick = function () {
       download('rx-report.txt', 'RxCare report\n\n' + rows.slice(1).map(function (r) { return r[0] + ' -> ' + r[2]; }).join('\n') + '\n\nEducational only — not medical advice.', 'text/plain');
