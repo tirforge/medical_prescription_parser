@@ -112,6 +112,10 @@ def _deps():
     out["gemini_model"] = os.environ.get("GEMINI_MODEL", MODEL_FALLBACK_CHAIN[0])
     out["fallback_chain"] = _chain()
     out["last_model"] = os.environ.get("_LAST_GEMINI_MODEL", "")
+    # Constants are defined below _deps in the module; globals() keeps this
+    # working regardless of definition order at import time.
+    out["max_upload_bytes"] = globals().get("MAX_UPLOAD_BYTES")
+    out["max_files_per_request"] = globals().get("MAX_FILES_PER_REQUEST")
     return out
 
 
@@ -304,18 +308,61 @@ def _safe_upload_name(filename: str, idx: int) -> str:
     return f"{idx}_{base}"
 
 
+# --- Upload validation (feature): reject bad uploads before any model call ---
+# A wrong-type/empty/oversize file used to travel all the way into the vision
+# chain and surface as a 500 after burning quota retries on every model.
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MiB per file
+MAX_FILES_PER_REQUEST = 10
+PARSE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".pdf"}
+STRIP_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
+
+
+def _upload_ext(safe_name: str) -> str:
+    return ("." + safe_name.rsplit(".", 1)[-1].lower()) if "." in safe_name else ""
+
+
+def _validate_upload_data(safe_name: str, data: bytes, allowed: set) -> None:
+    """Pure guard (raises HTTPException) — testable without a key or network."""
+    ext = _upload_ext(safe_name)
+    if ext not in allowed:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported file type '{ext or '(none)'}' — allowed: {', '.join(sorted(allowed))}",
+        )
+    if not data:
+        raise HTTPException(status_code=400, detail=f"Empty upload: {safe_name}")
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"File too large ({len(data) // (1024 * 1024)} MiB) — max {MAX_UPLOAD_BYTES // (1024 * 1024)} MiB per file",
+        )
+
+
 @app.post("/parse")
 async def parse(files: List[UploadFile] = File(...)):
-    if not _api_key_configured():
-        raise HTTPException(status_code=503, detail="GOOGLE_API_KEY not set on server")
-    # Read all uploads quickly (async), then run the heavy parse in a threadpool
-    # so other requests (/health, /verify, /chat) never block on it.
+    # Validate count/type/size before the key gate and any model call, so a
+    # bad upload fails fast with a readable message instead of a 500.
+    if len(files) > MAX_FILES_PER_REQUEST:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Too many files ({len(files)}) — max {MAX_FILES_PER_REQUEST} per request",
+        )
+    # Read + validate all uploads first (async), then run the heavy parse in
+    # a threadpool so other requests (/health, /verify, /chat) never block.
     tmpdir = tempfile.mkdtemp(prefix="rx_api_")
     try:
-        paths = []
+        staged = []
         for idx, f in enumerate(files):
             data = await f.read()
             fname = _safe_upload_name(f.filename, idx)
+            _validate_upload_data(fname, data, PARSE_EXTENSIONS)
+            staged.append((fname, data))
+        if not staged:
+            raise HTTPException(status_code=400, detail="No valid images/PDF pages found")
+        if not _api_key_configured():
+            raise HTTPException(status_code=503, detail="GOOGLE_API_KEY not set on server")
+        paths = []
+        for fname, data in staged:
             p = os.path.join(tmpdir, fname)
             with open(p, "wb") as out:
                 out.write(data)
@@ -438,11 +485,10 @@ async def strip_scan(file: UploadFile = File(...)):
 
     Needs GOOGLE_API_KEY (one Gemini vision call via read_brand_from_strip).
     """
+    data = await file.read()
+    _validate_upload_data(_safe_upload_name(file.filename, 0), data, STRIP_EXTENSIONS)
     if not _api_key_configured():
         raise HTTPException(status_code=503, detail="GOOGLE_API_KEY not set on server")
-    data = await file.read()
-    if not data:
-        raise HTTPException(status_code=400, detail="Empty upload")
     from prescription import read_brand_from_strip
     try:
         brand = await run_in_threadpool(read_brand_from_strip, data)
