@@ -79,28 +79,51 @@ git clone https://github.com/tirforge/medical_prescription_parser && cd medical_
 pip install -r requirements.txt   # pinned, tested set
 ```
 
-API key — any ONE of these (first found wins: sidebar → `keys.py` → `.env` → env):
+API key — any ONE of these sources works (all are read by `api.py` at
+startup / per-request; there is no key input box in the UI):
 
 ```bash
-cp keys.example.py keys.py   # then set GOOGLE_API_KEY inside
+export GOOGLE_API_KEY=<key>          # env var (Docker: -e GOOGLE_API_KEY=...)
+# or: echo "GOOGLE_API_KEY=<key>" > .env
+cp keys.example.py keys.py           # then set GOOGLE_API_KEY inside keys.py
 # free key: https://aistudio.google.com/app/apikey
 ```
+
+Precedence: a non-empty env/`.env` value wins in `api.py`; `keys.py` is
+used when no env key is set. The deprecated Streamlit path prefers a
+non-empty `keys.py` value. Optional env vars: `GEMINI_MODEL` (primary
+model override) and `GEMINI_PARSE_REVIEW=0` (skip the second-pass review
+call in `prescription.py`).
 
 ## Run (Website — primary)
 
 ```bash
 GOOGLE_API_KEY=<your-key> uvicorn api:app --host 127.0.0.1 --port 8000
 # open rx-prescription-app.html in browser (file://) or http://127.0.0.1:8000/ (served by api)
-# /health → backend + model + last-model info
+# /health → backend + model + last-model info + upload limits
 # /parse  → real structured results,  /verify → offline check,  /chat → grounded Q&A
+# /correct → re-verify a corrected spelling,  /strip → read a strip photo + verify
 # /docs   → interactive OpenAPI docs
 ```
+
+Upload limits (enforced before any model call): max 10 files per
+`/parse` request, 10 MiB per file; `/parse` accepts png/jpg/jpeg/webp/pdf,
+`/strip` accepts images only. Violations return 400/413 with a reason.
 
 Docker:
 ```bash
 docker build -t rxcare . && docker run -p 8000:8000 -e GOOGLE_API_KEY=<key> rxcare
 # → http://localhost:8000/ (website) + http://localhost:8000/docs (API)
 ```
+
+Production notes:
+
+- Ship `indian_medicine_db.csv` with the image (43 MB; `/verify` is offline).
+- Never commit `keys.py`/`.env` (both git-ignored); pass keys via env/secrets.
+- CORS is `allow_origins=["*"]` so the `file://` UI can call the API —
+  restrict origins before exposing the API publicly, and put TLS in front.
+- Bad uploads (wrong type/empty/oversize) fail fast 400/413; a missing
+  key fails 503 — neither burns vision quota.
 
 Expose anywhere (free Cloudflare quick-tunnel):
 ```bash
@@ -115,9 +138,11 @@ streamlit run prescription.py   # → http://localhost:8501 — will be retired
 ## Tests
 
 ```bash
-python3 -m pytest            # unit tests (e.g. normalize_frequency)
-python3 eval_accuracy.py     # accuracy vs accuracy_test/ ground truth
-# Playwright specs in tests/ (e2e-user.spec.js, website.spec.js, website-full.spec.js)
+python3 -m pytest            # unit/API-guard tests in tests/*.py (no key/network needed)
+npm test                     # same pytest suite via package.json
+python3 eval_accuracy.py     # accuracy vs accuracy_test/ ground truth (needs a key)
+npx playwright test          # e2e specs in tests/*.spec.js (auto-starts uvicorn
+                             # on :8000; without a key it stubs /parse + /chat)
 ```
 
 ## Project structure
@@ -125,7 +150,7 @@ python3 eval_accuracy.py     # accuracy vs accuracy_test/ ground truth
 | File | What |
 |---|---|
 | `rx-prescription-app.html` | **Primary UI** — static website (no build), talks to `api.py` |
-| `api.py` | FastAPI backend: `/health`, `/verify`, `/parse`, `/chat` (serves the HTML at `/`) |
+| `api.py` | FastAPI backend: `/health`, `/verify`, `/parse`, `/correct`, `/strip`, `/chat` (serves the HTML at `/`) |
 | `prescription.py` | Vision pipeline + Streamlit fallback (deprecated, see `migration.md`) |
 | `indian_db.py` | Offline Indian medicine verification (CSV-backed) |
 | `drug_info.py` | openFDA side effects, plain-English simplify, interaction screen |

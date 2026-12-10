@@ -1,13 +1,13 @@
 {
   "name": "medical_prescription_parser",
   "version": "1.0.0",
-  "description": "Upload a handwritten prescription photo → structured data (patient, doctor, medicines) + Indian registry verification + side effects + interaction screen. Built with Streamlit and free-tier vision models (Gemini / Gemma 4).",
+  "description": "Upload a handwritten prescription photo → structured data (patient, doctor, medicines) + Indian registry verification + side effects + interaction screen. Primary UI is rx-prescription-app.html + FastAPI (api.py); Streamlit is a deprecated fallback. Free-tier vision models (Gemini / Gemma 4).",
   "main": "index.js",
   "directories": {
     "test": "tests"
   },
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "python -m pytest tests/ -q"
   },
   "repository": {
     "type": "git",
