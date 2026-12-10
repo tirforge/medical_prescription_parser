@@ -12,11 +12,11 @@ Endpoints:
   POST /strip           -> multipart strip/box photo -> brand read + verification
                            (needs GOOGLE_API_KEY)
 """
-from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi import FastAPI, UploadFile, File, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from pathlib import Path
 from typing import List
 import tempfile, os, re, shutil
@@ -140,7 +140,7 @@ def health():
 
 
 @app.get("/verify")
-def verify(name: str):
+def verify(name: str = Query(..., max_length=120)):
     """Offline single-medicine check — no API key, no internet."""
     from indian_db import verify_medicine, find_alternatives
     check = verify_medicine(name)
@@ -151,9 +151,21 @@ def verify(name: str):
 @app.post("/chat")
 async def chat(body: dict):
     """Grounded medication Q&A - answers about any drug, not just prescription context."""
-    question = (body.get("question") or "").strip()
+    # Type-guard first: body is a bare dict, so non-string JSON values used
+    # to crash here with AttributeError -> 500 instead of a clean 400.
+    question_raw = body.get("question") if isinstance(body, dict) else None
+    if not isinstance(question_raw, str):
+        raise HTTPException(status_code=400, detail="question must be a string")
+    question = question_raw.strip()
+    if len(question) > 1000:
+        raise HTTPException(status_code=400, detail="question too long (max 1000 chars)")
     context = str(body.get("context") or "")[:3000]
-    mode = (body.get("mode") or "patient").lower()  # patient | doctor
+    mode_raw = body.get("mode") or "patient"
+    if not isinstance(mode_raw, str):
+        raise HTTPException(status_code=400, detail="mode must be a string")
+    mode = mode_raw.lower()  # patient | doctor
+    if mode not in ("patient", "doctor"):
+        raise HTTPException(status_code=400, detail="mode must be 'patient' or 'doctor'")
     if not question:
         raise HTTPException(status_code=400, detail="question required")
     if not _api_key_configured():
@@ -396,7 +408,7 @@ def _parse_worker_inner(paths: list, tmpdir: str) -> dict:
 
 
 class CorrectIn(BaseModel):
-    name: str = ""
+    name: str = Field(default="", max_length=120)
 
 
 @app.post("/correct")

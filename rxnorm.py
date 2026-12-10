@@ -64,7 +64,7 @@ def score_genuineness(check: dict, rx: dict) -> dict:
     status = check.get("status", "")
     if status.startswith("Verified - brand"):
         signals.append((True, "Exact brand in Indian registry (254k brands)"))
-    elif status.startswith("Auto-corrected"):
+    elif "auto-corrected" in status.lower():  # indian_db: "Verified — auto-corrected from 'X'"
         signals.append((None, f"Brand name auto-corrected — {status}"))
     elif status.startswith("Verified - salt"):
         signals.append((None, "Generic salt exists — this exact brand is unverified"))
