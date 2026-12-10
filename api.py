@@ -19,7 +19,7 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 from pathlib import Path
 from typing import List
-import tempfile, os, shutil
+import tempfile, os, re, shutil
 
 app = FastAPI(title="RxCare API", version="1.1")
 
@@ -248,6 +248,26 @@ def _chat_worker(question: str, context: str, mode: str) -> dict:
     raise HTTPException(status_code=502, detail=f"Chat all models exhausted {MODEL_FALLBACK_CHAIN}: {last_err}")
 
 
+def _safe_upload_name(filename: str, idx: int) -> str:
+    """Turn an untrusted upload filename into a safe basename inside tmpdir.
+
+    Strips any directory components (``../../evil.png``, ``C:\\x.png``),
+    unsafe characters and leading dots, caps the stem length, and prefixes
+    the upload index so duplicate names cannot overwrite each other.
+    """
+    raw = (filename or "upload.png").replace("\\", "/")
+    base = raw.rsplit("/", 1)[-1] or "upload.png"
+    base = re.sub(r"[^A-Za-z0-9._-]+", "_", base).strip(".") or "upload.png"
+    if "." in base:
+        stem, ext = base.rsplit(".", 1)
+        stem = (stem.strip(".") or "upload")[:60]
+        ext = re.sub(r"[^A-Za-z0-9]", "", ext).lower() or "png"
+        base = f"{stem}.{ext}"
+    else:
+        base = base[:60] or "upload"
+    return f"{idx}_{base}"
+
+
 @app.post("/parse")
 async def parse(files: List[UploadFile] = File(...)):
     if not os.environ.get("GOOGLE_API_KEY"):
@@ -257,9 +277,9 @@ async def parse(files: List[UploadFile] = File(...)):
     tmpdir = tempfile.mkdtemp(prefix="rx_api_")
     try:
         paths = []
-        for f in files:
+        for idx, f in enumerate(files):
             data = await f.read()
-            fname = f.filename or "upload.png"
+            fname = _safe_upload_name(f.filename, idx)
             p = os.path.join(tmpdir, fname)
             with open(p, "wb") as out:
                 out.write(data)
@@ -271,12 +291,25 @@ async def parse(files: List[UploadFile] = File(...)):
         if not paths:
             raise HTTPException(status_code=400, detail="No valid images/PDF pages found")
         return await run_in_threadpool(_parse_worker, paths, tmpdir)
+    except Exception:
+        # Write/validation failed before the worker took ownership: clean up
+        # now instead of leaking the temp dir (worker cleans up on its path).
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        raise
     finally:
-        # _parse_worker keeps needed files; original upload dir is cleaned later
+        # On success _parse_worker's finally owns cleanup; nothing to do here.
         pass
 
 
 def _parse_worker(paths: list, tmpdir: str) -> dict:
+    """Owns tmpdir cleanup: removed on success AND on any worker error."""
+    try:
+        return _parse_worker_inner(paths, tmpdir)
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def _parse_worker_inner(paths: list, tmpdir: str) -> dict:
     from indian_db import verify_medicine, find_alternatives
     # expand PDFs to page-images, collect real image paths
     image_paths = []
