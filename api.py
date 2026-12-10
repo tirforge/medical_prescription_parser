@@ -21,6 +21,30 @@ from pathlib import Path
 from typing import List
 import tempfile, os, re, shutil
 
+try:  # allow GOOGLE_API_KEY from a local .env, same as prescription.py
+    from dotenv import load_dotenv
+
+    load_dotenv()
+except ImportError:
+    pass
+
+
+def _api_key_configured() -> bool:
+    """True if a key is available via env, .env (loaded above) or keys.py.
+
+    README documents all three sources, but api.py only checked the env
+    before importing prescription.py (which is what loaded keys.py), so a
+    keys.py-only setup got a misleading 503 from /parse and /strip.
+    """
+    if os.environ.get("GOOGLE_API_KEY", "").strip():
+        return True
+    try:
+        from keys import GOOGLE_API_KEY as _keys_key
+
+        return bool((_keys_key or "").strip())
+    except Exception:
+        return False
+
 app = FastAPI(title="RxCare API", version="1.1")
 
 app.add_middleware(
@@ -84,7 +108,7 @@ def _deps():
             out[mod] = True
         except Exception:
             out[mod] = False
-    out["google_api_key"] = bool(os.environ.get("GOOGLE_API_KEY"))
+    out["google_api_key"] = _api_key_configured()
     out["gemini_model"] = os.environ.get("GEMINI_MODEL", MODEL_FALLBACK_CHAIN[0])
     out["fallback_chain"] = _chain()
     out["last_model"] = os.environ.get("_LAST_GEMINI_MODEL", "")
@@ -132,7 +156,7 @@ async def chat(body: dict):
     mode = (body.get("mode") or "patient").lower()  # patient | doctor
     if not question:
         raise HTTPException(status_code=400, detail="question required")
-    if not os.environ.get("GOOGLE_API_KEY"):
+    if not _api_key_configured():
         raise HTTPException(status_code=503, detail="GOOGLE_API_KEY not set on server")
     # Heavy work (Indian-DB enrich + LLM) runs in a threadpool so the event
     # loop stays responsive — /health and other requests never block on it.
@@ -270,7 +294,7 @@ def _safe_upload_name(filename: str, idx: int) -> str:
 
 @app.post("/parse")
 async def parse(files: List[UploadFile] = File(...)):
-    if not os.environ.get("GOOGLE_API_KEY"):
+    if not _api_key_configured():
         raise HTTPException(status_code=503, detail="GOOGLE_API_KEY not set on server")
     # Read all uploads quickly (async), then run the heavy parse in a threadpool
     # so other requests (/health, /verify, /chat) never block on it.
@@ -402,7 +426,7 @@ async def strip_scan(file: UploadFile = File(...)):
 
     Needs GOOGLE_API_KEY (one Gemini vision call via read_brand_from_strip).
     """
-    if not os.environ.get("GOOGLE_API_KEY"):
+    if not _api_key_configured():
         raise HTTPException(status_code=503, detail="GOOGLE_API_KEY not set on server")
     data = await file.read()
     if not data:
